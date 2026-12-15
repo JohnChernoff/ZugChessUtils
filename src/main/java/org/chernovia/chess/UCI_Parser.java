@@ -132,38 +132,48 @@ public class UCI_Parser {
      * @param moveTime in milliseconds
      * @return A Completable Future containing the Best Move (as UCI_Move)
      */
-    public CompletableFuture<UCI_Move> getBestMove(String fen, int moveTime) throws IOException {
-        return getBestMoves(fen,1,moveTime).handle((moves,oops) -> moves.get(0));
+    public CompletableFuture<UCI_Move> getBestMove(String fen, int moveTime) {
+        return getBestMoves(fen, 1, moveTime).thenApply(moves -> moves.isEmpty() ? null : moves.get(0));
     }
 
-    public CompletableFuture<List<UCI_Move>> getBestMoves(String fen, int lines, int moveTime) throws IOException {
+    public CompletableFuture<List<UCI_Move>> getBestMoves(String fen, int lines, int moveTime) {
         return CompletableFuture.supplyAsync(() -> {
             long startTime = System.currentTimeMillis();
-            startAnalyzing(fen,lines,moveTime);
+            startAnalyzing(fen, lines, moveTime);
             Board board = new Board();
             board.loadFromFen(fen);
-            List<UCI_Move> moves = new ArrayList<>(lines);
-            for (int i = 0; i < lines; i++) moves.add(null);
+            List<UCI_Move> moves = new ArrayList<>(Collections.nCopies(lines, (UCI_Move) null));
+            String best = null;
             try {
-                while (true) {
-                    String text = processReader.readLine();
-                    String[] tokens = text.split(" ");
-                    if (tokens[0].equalsIgnoreCase("info")) { //for (String token : tokens) System.out.print(token + ","); System.out.println(); //"Info: " + text);
-                        getField(tokens, "multipv")
-                                .ifPresent(line -> getField(tokens, "pv")
-                                        .ifPresent(move -> getField(tokens, "cp")
-                                                .ifPresentOrElse(eval -> moves.set(Integer.parseInt(line) - 1,
-                                                                new UCI_Move(move, board,parseEval(eval),System.currentTimeMillis() - startTime)),
-                                                        () -> getField(tokens, "score").ifPresent(eval -> moves.set(Integer.parseInt(line) - 1,
-                                                                new UCI_Move(move, board,parseEval(eval),System.currentTimeMillis() - startTime))))));
-
-                    } else if (tokens[0].equalsIgnoreCase("bestmove")) break;
+                String text;
+                while ((text = processReader.readLine()) != null) {
+                    String[] tokens = text.trim().split("\\s+");
+                    if (tokens[0].equals("bestmove")) {
+                        if (tokens.length > 1) best = tokens[1];
+                        break;
+                    }
+                    if (!tokens[0].equals("info")) continue;
+                    Optional<String> pv = getField(tokens, "pv");
+                    if (pv.isEmpty()) continue;
+                    int line = getField(tokens, "multipv").map(Integer::parseInt).orElse(1);
+                    if (line < 1 || line > lines) continue;
+                    double eval = getField(tokens, "cp").map(Double::parseDouble)
+                            .or(() -> getField(tokens, "mate").map(m -> Integer.parseInt(m) > 0 ? 999.0 : -999.0))
+                            .orElse(0.0);
+                    moves.set(line - 1, new UCI_Move(pv.get(), board, eval, System.currentTimeMillis() - startTime));
                 }
             } catch (Exception e) {
-                log("Best Moves Generation Error: " + e.getMessage(),Level.WARNING);
-                e.printStackTrace();
+                log("Best Moves Generation Error: " + e, Level.WARNING);
+            } finally {
+                calculating = false;
             }
-            calculating = false;
+            // the engine's actual choice outranks the last pv we happened to read
+            if (best != null && !best.equals("(none)")) {
+                UCI_Move first = moves.get(0);
+                if (first == null || !first.getMove().toString().equals(best)) {
+                    moves.set(0, new UCI_Move(best, board, 0, System.currentTimeMillis() - startTime));
+                }
+            }
             moves.removeIf(Objects::isNull);
             return moves;
         });
